@@ -1,6 +1,6 @@
 ﻿# Trading Bot v2.0
 
-EMA crossover bot with 3-phase strategy. Supports Bybit and Binance (Spot + Futures).  
+EMA trend-following pullback bot with 3-phase strategy. Supports Bybit and Binance (Spot + Futures).  
 Auto-detects single-coin or multi-coin mode from `.env`.
 
 ---
@@ -72,7 +72,6 @@ SYMBOLS=BTCUSDT          # single coin
 ### Risk
 
 ```env
-ACCOUNT_BALANCE=2000.0
 RISK_PERCENT=1.0           # % of balance risked per trade
 STOP_LOSS_PERCENT=2.0
 TAKE_PROFIT_PERCENT=3.0
@@ -85,6 +84,8 @@ MAX_LEVERAGE=1.0           # 1.0 = no margin
 EMA_SHORT=9
 EMA_LONG=21
 KLINE_INTERVAL=5           # candle interval in minutes
+PULLBACK_TOLERANCE_PCT=0.2 # how close price must pull back to EMA zone
+MAX_TREND_EXTENSION_PCT=0.35 # skip chasing if price is too far from EMA9
 
 # Phase 2: RSI Filter
 RSI_ENABLED=True
@@ -111,18 +112,18 @@ MAX_SPREAD_BPS=50
 
 ## Strategy: 3 Phases
 
-### Core: EMA(9/21) Crossover
-- **BUY**: EMA(9) crosses above EMA(21)
-- **SELL**: EMA(9) crosses below EMA(21)
+### Core: EMA(9/21) Trend-Following Pullback
+- **BUY**: EMA(9) > EMA(21), trend is rising, price pulls back toward the EMA zone, then closes back strong
+- **SELL**: EMA(9) < EMA(21), trend is falling, price pulls back toward the EMA zone, then closes back weak
 
 ### Phase 1 - Re-entry Logic
 - Tracks open positions, prevents duplicate entries
-- Closes position when EMA(21) crossover reverses or RSI reaches overbought/oversold
+- Closes position when price closes back through EMA(21) or RSI reaches overbought/oversold
 
 ### Phase 2 - RSI Filter
-- BUY signals only execute when RSI > 50 (bullish momentum)
-- SELL signals only execute when RSI < 50 (bearish momentum)
-- Filters out weak crossover signals
+- BUY pullback setups only execute when RSI > 50 (bullish momentum)
+- SELL pullback setups only execute when RSI < 50 (bearish momentum)
+- Filters out weak trend continuation entries
 
 ### Phase 3 - Multi-Timeframe Trend Gate
 - Checks 60m trend before entering any trade
@@ -139,7 +140,7 @@ All logs go to `trading_bot.log` (single file, rotates at 10MB) and console.
 ```
 ======================================================================
 TRADING BOT | BTCUSDT | TESTNET | Binance Futures
-Account: 2000.0 USDT | Risk: 1.0% | SL/TP: 2.0%/3.0% | EMA(9/21) | RSI(14) ON | MTF(60m) ON
+Wallet: 4000.0 USDT | Trade Capital: 2000.0 USDT | Risk: 1.0% | SL/TP: 2.0%/3.0% | EMA(9/21) | RSI(14) ON | MTF(60m) ON
 ======================================================================
 
 [Cycle 1] Signal=SELL | EMA(9)=75616.02 | EMA(21)=75676.48 | Price=75711.70 | RSI=41.0
@@ -216,7 +217,7 @@ Bot stops trading when:
 | `APIError -1013 LOT_SIZE` | Invalid quantity precision | Fixed automatically via stepSize lookup |
 | `SELL skipped (spot mode)` | Spot doesn't support short | Use `TRADE_MODE=futures` or wait for BUY signal |
 | `ErrCode 10024` (Bybit) | Geo-restriction on futures | Use `EXCHANGE=binance` with Binance Futures key |
-| `No crossover detected` | Normal â€” market is ranging | Wait for EMA crossover |
+| `No pullback into EMA zone` | Trend is intact but price did not retrace enough | Wait for pullback/retest |
 
 ---
 

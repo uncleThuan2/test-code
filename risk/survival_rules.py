@@ -71,6 +71,7 @@ class SurvivalRules:
         max_daily_trades: int = 10,
         vol_spike_threshold: float = 0.8,  # 0-1
         max_spread_bps: float = 50,  # Basis points
+        starting_balance: float = 0.0,
     ):
         """
         Initialize survival rules.
@@ -87,6 +88,7 @@ class SurvivalRules:
         self.max_daily_trades = max_daily_trades
         self.vol_spike_threshold = vol_spike_threshold
         self.max_spread_bps = max_spread_bps
+        self.starting_balance = starting_balance
         
         # State tracking
         self.daily_stats = self._create_daily_stats()
@@ -214,11 +216,8 @@ class SurvivalRules:
         self.daily_stats.max_win = max(self.daily_stats.max_win, pnl_usd)
         self.daily_stats.max_loss = min(self.daily_stats.max_loss, pnl_usd)
         
-        # Calculate daily PNL %
-        # Assuming we started with account balance
-        account_balance = Config.ACCOUNT_BALANCE  # Need to add to config
-        if account_balance > 0:
-            self.daily_stats.pnl_percent = (self.daily_stats.pnl_usd / account_balance) * 100
+        if self.starting_balance > 0:
+            self.daily_stats.pnl_percent = (self.daily_stats.pnl_usd / self.starting_balance) * 100
         
         logger.info(
             f"Trade closed: {result.value} | PNL={pnl_usd:+.2f}$ | "

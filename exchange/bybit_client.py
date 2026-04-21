@@ -311,3 +311,40 @@ class BybitClient:
         except Exception as e:
             logger.error(f"Failed to cancel order {order_id}: {str(e)}")
             raise
+
+    def get_usdt_balance(self) -> float:
+        """Get available USDT balance from spot or derivatives wallet."""
+        def _fetch():
+            account_type = "UNIFIED"
+            if self.category == "spot":
+                account_type = "UNIFIED"
+
+            response = self.client.get_wallet_balance(
+                accountType=account_type,
+                coin="USDT",
+            )
+
+            if response["retCode"] != 0:
+                raise Exception(
+                    f"Bybit API error: {response.get('retMsg', 'Unknown error')}"
+                )
+
+            account_list = response.get("result", {}).get("list", [])
+            for account in account_list:
+                for coin_data in account.get("coin", []):
+                    if coin_data.get("coin") == "USDT":
+                        available = (
+                            coin_data.get("availableToWithdraw") or
+                            coin_data.get("walletBalance") or
+                            0
+                        )
+                        return float(available)
+            return 0.0
+
+        try:
+            balance = self._retry_on_failure(_fetch)
+            logger.info(f"Fetched Bybit USDT balance: {balance:.2f}")
+            return balance
+        except Exception as e:
+            logger.error(f"Failed to fetch Bybit USDT balance: {str(e)}")
+            raise

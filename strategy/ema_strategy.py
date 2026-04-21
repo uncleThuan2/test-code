@@ -1,7 +1,7 @@
 """
-EMA Crossover Trading Strategy.
-Simple but effective: Buy on EMA(9) crossing above EMA(21),
-Sell on EMA(9) crossing below EMA(21).
+EMA trend-following pullback strategy.
+Buy when trend is up and price pulls back into the EMA zone, then resumes.
+Sell when trend is down and price pulls back into the EMA zone, then rejects.
 """
 
 from typing import Optional, Dict, Any
@@ -14,7 +14,7 @@ logger = setup_logger(__name__)
 
 
 class EMAStrategy:
-    """EMA crossover strategy with RSI filter (Phase 2)."""
+    """EMA trend-following pullback strategy with RSI filter."""
     
     def __init__(self):
         """Initialize the strategy."""
@@ -24,6 +24,8 @@ class EMAStrategy:
         self.previous_long_ema: Optional[float] = None
         self.current_short_ema: Optional[float] = None
         self.current_long_ema: Optional[float] = None
+        self.pullback_tolerance = Config.PULLBACK_TOLERANCE_PCT / 100
+        self.max_trend_extension = Config.MAX_TREND_EXTENSION_PCT / 100
         
         # Phase 2: RSI Filter settings
         self.rsi_enabled = Config.RSI_ENABLED
@@ -50,114 +52,141 @@ class EMAStrategy:
                 - 'prev_long_ema': Previous long EMA value (for comparison)
                 - 'reason': Description of the signal
         """
-        if not klines or len(klines) < self.long_period:
+        minimum_bars = max(self.long_period + 1, self.rsi_period if self.rsi_enabled else 0)
+        if not klines or len(klines) < minimum_bars:
             return {
                 'signal': 'HOLD',
                 'short_ema': None,
                 'long_ema': None,
                 'prev_short_ema': None,
                 'prev_long_ema': None,
-                'reason': 'Insufficient data to calculate EMAs'
+                'reason': 'Insufficient data to evaluate trend pullback setup'
             }
-        
-        # Calculate current EMAs first
+
         self.current_short_ema, self.current_long_ema = Indicators.calculate_two_emas(
             data=klines,
             short_period=self.short_period,
             long_period=self.long_period,
         )
-        
-        # Warm-up: Initialize previous with current on first call
-        if self.previous_short_ema is None or self.previous_long_ema is None:
-            self.previous_short_ema = self.current_short_ema
-            self.previous_long_ema = self.current_long_ema
-            
-            # Check if already in a valid state (no need to wait full warm-up)
-            # If short > long, can generate BUY immediately
-            # If short < long, can generate SELL immediately
-            signal = 'HOLD'
-            reason = 'Strategy warming up (first cycle)'
-            
-            rsi = Indicators.calculate_rsi(klines, period=self.rsi_period) if self.rsi_enabled else None
-            
-            if self.current_short_ema > self.current_long_ema:
-                signal = 'BUY'
-                reason = f"Initial: EMA({self.short_period}) {self.current_short_ema:.2f} > EMA({self.long_period}) {self.current_long_ema:.2f}"
-                # Phase 2: RSI filter - block BUY if RSI too weak
-                if self.rsi_enabled and rsi is not None:
-                    if rsi < self.rsi_buy_threshold:
-                        signal = 'HOLD'
-                        reason = f"EMA bullish but RSI={rsi:.1f} < {self.rsi_buy_threshold} (weak momentum)"
-                    else:
-                        reason += f" | RSI={rsi:.1f} OK"
-            elif self.current_short_ema < self.current_long_ema:
-                signal = 'SELL'
-                reason = f"Initial: EMA({self.short_period}) {self.current_short_ema:.2f} < EMA({self.long_period}) {self.current_long_ema:.2f}"
-                # Phase 2: RSI filter - block SELL if RSI too strong
-                if self.rsi_enabled and rsi is not None:
-                    if rsi > self.rsi_sell_threshold:
-                        signal = 'HOLD'
-                        reason = f"EMA bearish but RSI={rsi:.1f} > {self.rsi_sell_threshold} (not weak enough)"
-                    else:
-                        reason += f" | RSI={rsi:.1f} OK"
-            
-            return {
-                'signal': signal,
-                'short_ema': self.current_short_ema,
-                'long_ema': self.current_long_ema,
-                'prev_short_ema': self.previous_short_ema,
-                'prev_long_ema': self.previous_long_ema,
-                'rsi': rsi,
-                'reason': reason
-            }
-        
-        # Store previous EMAs for next cycle
-        prev_short = self.previous_short_ema
-        prev_long = self.previous_long_ema
-        self.previous_short_ema = self.current_short_ema
-        self.previous_long_ema = self.current_long_ema
-        
-        if (self.current_short_ema is None or
-                self.current_long_ema is None):
+        prev_short, prev_long = Indicators.calculate_two_emas(
+            data=klines[:-1],
+            short_period=self.short_period,
+            long_period=self.long_period,
+        )
+
+        self.previous_short_ema = prev_short
+        self.previous_long_ema = prev_long
+
+        if (self.current_short_ema is None or self.current_long_ema is None or
+                prev_short is None or prev_long is None):
             return {
                 'signal': 'HOLD',
                 'short_ema': self.current_short_ema,
                 'long_ema': self.current_long_ema,
-                'prev_short_ema': self.previous_short_ema,
-                'prev_long_ema': self.previous_long_ema,
-                'reason': 'Failed to calculate EMAs'
+                'prev_short_ema': prev_short,
+                'prev_long_ema': prev_long,
+                'reason': 'Failed to calculate EMA trend context'
             }
-        
-        # Check for crossover if we have previous values
+
+        current_open = float(klines[-1][1])
+        current_close = float(klines[-1][4])
+        previous_close = float(klines[-2][4])
+        previous_high = float(klines[-2][2])
+        previous_low = float(klines[-2][3])
+
+        bullish_trend = (
+            self.current_short_ema > self.current_long_ema and
+            prev_short >= prev_long and
+            self.current_short_ema >= prev_short and
+            self.current_long_ema >= prev_long
+        )
+        bearish_trend = (
+            self.current_short_ema < self.current_long_ema and
+            prev_short <= prev_long and
+            self.current_short_ema <= prev_short and
+            self.current_long_ema <= prev_long
+        )
+
         signal = 'HOLD'
-        reason = 'No crossover detected'
-        
-        if (prev_short is not None and
-                prev_long is not None):
-            signal = Indicators.check_ema_crossover(
-                current_short=self.current_short_ema,
-                current_long=self.current_long_ema,
-                previous_short=prev_short,
-                previous_long=prev_long,
+        reason = 'Trend not aligned on entry timeframe'
+
+        if bullish_trend:
+            pullback_seen = (
+                previous_low <= self.current_short_ema * (1 + self.pullback_tolerance) and
+                previous_close >= self.current_long_ema * (1 - self.pullback_tolerance)
             )
-            
-            if signal == 'BUY':
-                reason = (f"EMA({self.short_period}) {self.current_short_ema:.2f} "
-                         f"crossed above EMA({self.long_period}) {self.current_long_ema:.2f}")
-            elif signal == 'SELL':
-                reason = (f"EMA({self.short_period}) {self.current_short_ema:.2f} "
-                         f"crossed below EMA({self.long_period}) {self.current_long_ema:.2f}")
+            bullish_confirmation = (
+                current_close > current_open and
+                current_close > self.current_short_ema and
+                current_close >= previous_close
+            )
+            extension = (current_close - self.current_short_ema) / self.current_short_ema
+
+            if extension > self.max_trend_extension:
+                reason = (
+                    f"Uptrend intact but price is {extension*100:.2f}% above EMA({self.short_period}) "
+                    f"(max {self.max_trend_extension*100:.2f}%)"
+                )
+            elif not pullback_seen:
+                reason = (
+                    f"Uptrend intact but no pullback into EMA({self.short_period}/{self.long_period}) zone"
+                )
+            elif not bullish_confirmation:
+                reason = "Uptrend pullback detected, waiting bullish confirmation candle"
+            else:
+                signal = 'BUY'
+                reason = (
+                    f"Uptrend pullback confirmed: close {current_close:.2f} reclaimed "
+                    f"EMA({self.short_period}) {self.current_short_ema:.2f}"
+                )
+
+        elif bearish_trend:
+            pullback_seen = (
+                previous_high >= self.current_short_ema * (1 - self.pullback_tolerance) and
+                previous_close <= self.current_long_ema * (1 + self.pullback_tolerance)
+            )
+            bearish_confirmation = (
+                current_close < current_open and
+                current_close < self.current_short_ema and
+                current_close <= previous_close
+            )
+            extension = (self.current_short_ema - current_close) / self.current_short_ema
+
+            if extension > self.max_trend_extension:
+                reason = (
+                    f"Downtrend intact but price is {extension*100:.2f}% below EMA({self.short_period}) "
+                    f"(max {self.max_trend_extension*100:.2f}%)"
+                )
+            elif not pullback_seen:
+                reason = (
+                    f"Downtrend intact but no pullback into EMA({self.short_period}/{self.long_period}) zone"
+                )
+            elif not bearish_confirmation:
+                reason = "Downtrend pullback detected, waiting bearish confirmation candle"
+            else:
+                signal = 'SELL'
+                reason = (
+                    f"Downtrend pullback confirmed: close {current_close:.2f} rejected "
+                    f"EMA({self.short_period}) {self.current_short_ema:.2f}"
+                )
         else:
-            reason = 'Waiting for previous EMA values to detect crossover'
-        
-        # Phase 2: RSI Filter - confirm or reject crossover signal
+            reason = (
+                f"EMA({self.short_period})/EMA({self.long_period}) transition state, waiting clear trend"
+            )
+
         rsi = Indicators.calculate_rsi(klines, period=self.rsi_period) if self.rsi_enabled else None
         if self.rsi_enabled and rsi is not None and signal in ['BUY', 'SELL']:
             if signal == 'BUY' and rsi < self.rsi_buy_threshold:
-                reason = f"EMA crossover UP but RSI={rsi:.1f} < {self.rsi_buy_threshold} -> HOLD (weak momentum)"
+                reason = (
+                    f"Trend BUY setup found but RSI={rsi:.1f} < {self.rsi_buy_threshold} "
+                    f"-> HOLD (weak bullish momentum)"
+                )
                 signal = 'HOLD'
             elif signal == 'SELL' and rsi > self.rsi_sell_threshold:
-                reason = f"EMA crossover DOWN but RSI={rsi:.1f} > {self.rsi_sell_threshold} -> HOLD (not weak enough)"
+                reason = (
+                    f"Trend SELL setup found but RSI={rsi:.1f} > {self.rsi_sell_threshold} "
+                    f"-> HOLD (bearish momentum not strong enough)"
+                )
                 signal = 'HOLD'
             elif signal != 'HOLD':
                 reason += f" | RSI={rsi:.1f} OK"

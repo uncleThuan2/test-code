@@ -347,3 +347,27 @@ class BinanceClient:
         except Exception as e:
             logger.error(f"Failed to cancel order {order_id}: {str(e)}")
             raise
+
+    def get_usdt_balance(self) -> float:
+        """Get available USDT balance from spot or futures wallet."""
+        def _fetch():
+            if self.is_futures:
+                balances = self.client.futures_account_balance()
+                for item in balances:
+                    if item.get("asset") == "USDT":
+                        return float(item.get("availableBalance", 0) or 0)
+                return 0.0
+
+            account = self.client.get_account()
+            for item in account.get("balances", []):
+                if item.get("asset") == "USDT":
+                    return float(item.get("free", 0) or 0)
+            return 0.0
+
+        try:
+            balance = self._retry_on_failure(_fetch)
+            logger.info(f"Fetched Binance USDT balance: {balance:.2f}")
+            return balance
+        except Exception as e:
+            logger.error(f"Failed to fetch Binance USDT balance: {str(e)}")
+            raise

@@ -31,7 +31,6 @@ class Config:
     # ============ Trading Configuration ============
     SYMBOL = os.getenv('SYMBOL', 'BTCUSDT')  # Single coin (deprecated, use SYMBOLS)
     SYMBOLS = os.getenv('SYMBOLS', 'BTCUSDT')  # Multi-coin: BTCUSDT,ETHUSDT,BNBUSDT or single: BTCUSDT
-    ACCOUNT_BALANCE = float(os.getenv('ACCOUNT_BALANCE', '100.0'))  # Initial balance
     
     # ============ Futures/Margin Settings ============
     TRADE_MODE = os.getenv('TRADE_MODE', 'spot')  # 'spot' or 'futures'
@@ -50,6 +49,8 @@ class Config:
     EMA_LONG = int(os.getenv('EMA_LONG', '21'))
     ATR_PERIOD = int(os.getenv('ATR_PERIOD', '14'))
     KLINE_INTERVAL = int(os.getenv('KLINE_INTERVAL', '5'))  # 1m, 5m, 15m, 60m, etc
+    PULLBACK_TOLERANCE_PCT = float(os.getenv('PULLBACK_TOLERANCE_PCT', '0.2'))
+    MAX_TREND_EXTENSION_PCT = float(os.getenv('MAX_TREND_EXTENSION_PCT', '0.35'))
     
     # ============ Phase 2: RSI Filter ============
     RSI_ENABLED = os.getenv('RSI_ENABLED', 'True').lower() == 'true'
@@ -139,10 +140,6 @@ class Config:
                 "Must be 'testnet' or 'live'"
             )
         
-        # Validate account balance
-        if cls.ACCOUNT_BALANCE <= 0:
-            raise ValueError("ACCOUNT_BALANCE must be > 0")
-        
         # Validate risk settings
         if cls.RISK_PERCENT < 0.1 or cls.RISK_PERCENT > 2.0:
             raise ValueError("RISK_PERCENT should be between 0.1 and 2.0")
@@ -164,6 +161,12 @@ class Config:
         # Validate EMA periods
         if cls.EMA_SHORT >= cls.EMA_LONG:
             raise ValueError("EMA_SHORT must be less than EMA_LONG")
+
+        if cls.PULLBACK_TOLERANCE_PCT < 0 or cls.PULLBACK_TOLERANCE_PCT > 5:
+            raise ValueError("PULLBACK_TOLERANCE_PCT must be between 0 and 5")
+
+        if cls.MAX_TREND_EXTENSION_PCT < 0 or cls.MAX_TREND_EXTENSION_PCT > 10:
+            raise ValueError("MAX_TREND_EXTENSION_PCT must be between 0 and 10")
         
         # Validate position sizing
         if cls.POSITION_MODE not in ['fixed', 'atr', 'kelly']:
@@ -188,6 +191,5 @@ class Config:
         """Get config summary for logging."""
         return (
             f"Mode={cls.TRADING_MODE}, Symbol={cls.SYMBOL}, "
-            f"Risk={cls.RISK_PERCENT}%, Leverage={cls.MAX_LEVERAGE}x, "
-            f"Account={cls.ACCOUNT_BALANCE} USDT"
+            f"Risk={cls.RISK_PERCENT}%, Leverage={cls.MAX_LEVERAGE}x"
         )

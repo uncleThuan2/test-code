@@ -36,6 +36,7 @@ class TradingBotV2:
         self.symbol = self.symbols[0]  # Single coin
         
         self._init_trading_mode()
+        self._init_trading_capital()
         self._init_strategy()
         self._init_risk_management()
         self._init_analytics()
@@ -47,9 +48,9 @@ class TradingBotV2:
         self.current_position = None  # 'Buy' or 'Sell' or None
         self.position_entry_price = None
         self.position_quantity = None  # qty for P&L calc
+        self.last_processed_candle_time = None
         
         # P&L tracking
-        self.running_balance = Config.ACCOUNT_BALANCE
         self.total_realized_pnl = 0.0
         
         self._print_init_summary()
@@ -64,11 +65,35 @@ class TradingBotV2:
             f"TRADING BOT | {self.symbol} | {self.mode.upper()} | {mode_str}"
         )
         logger.info(
-            f"Account: {Config.ACCOUNT_BALANCE} USDT | Risk: {Config.RISK_PERCENT}% | "
+            f"Wallet: {self.wallet_balance:.2f} USDT | Trade Capital: {self.initial_trading_balance:.2f} USDT | "
+            f"Risk: {Config.RISK_PERCENT}% | "
             f"SL/TP: {Config.STOP_LOSS_PERCENT}%/{Config.TAKE_PROFIT_PERCENT}% | "
             f"EMA({Config.EMA_SHORT}/{Config.EMA_LONG}) | {rsi_str} | {mtf_str}"
         )
         logger.info("=" * 70)
+
+    def _get_equity_summary(self) -> str:
+        """Return current asset/equity summary vs initial balance."""
+        delta = self.running_balance - self.initial_trading_balance
+        delta_pct = (delta / self.initial_trading_balance) * 100 if self.initial_trading_balance else 0.0
+        return (
+            f"Assets={self.running_balance:.2f} USDT | "
+            f"Change={delta:+.2f} USDT ({delta_pct:+.2f}%)"
+        )
+
+    def _init_trading_capital(self) -> None:
+        """Fetch real wallet balance and allocate 50% as trading capital."""
+        self.wallet_balance = self.client.get_usdt_balance()
+        if self.wallet_balance <= 0:
+            raise ValueError("USDT wallet balance must be > 0 to start trading")
+
+        self.initial_trading_balance = self.wallet_balance * 0.5
+        self.running_balance = self.initial_trading_balance
+
+        logger.info(
+            f"Wallet balance fetched: {self.wallet_balance:.2f} USDT | "
+            f"Allocated to bot: {self.initial_trading_balance:.2f} USDT (50%)"
+        )
     
     def _init_trading_mode(self) -> None:
         """Initialize trading mode (testnet/live)."""
@@ -103,7 +128,7 @@ class TradingBotV2:
     def _init_risk_management(self) -> None:
         """Initialize risk management."""
         self.position_sizer = AdvancedPositionSizer(
-            account_balance=Config.ACCOUNT_BALANCE,
+            account_balance=self.running_balance,
             risk_percent=Config.RISK_PERCENT,
             max_leverage=Config.MAX_LEVERAGE,
         )
@@ -114,6 +139,7 @@ class TradingBotV2:
             max_daily_trades=Config.MAX_DAILY_TRADES,
             vol_spike_threshold=Config.VOL_SPIKE_THRESHOLD,
             max_spread_bps=Config.MAX_SPREAD_BPS,
+            starting_balance=self.initial_trading_balance,
         )
     
     def _init_analytics(self) -> None:
@@ -196,13 +222,14 @@ class TradingBotV2:
             
             self.running_balance += pnl
             self.total_realized_pnl += pnl
+            self.position_sizer.update_balance(self.running_balance)
             pnl_sign = '+' if pnl >= 0 else ''
             
             logger.info(
                 f"EXIT: {exit_result['reason']} | "
                 f"Entry={self.position_entry_price:.2f} Exit={exit_price:.2f} | "
                 f"P&L={pnl_sign}{pnl:.2f} USDT | "
-                f"Balance={self.running_balance:.2f} USDT (total {pnl_sign}{self.total_realized_pnl:.2f})"
+                f"{self._get_equity_summary()} | TotalRealized={self.total_realized_pnl:+.2f} USDT"
             )
             
             self.current_position = None
@@ -220,6 +247,14 @@ class TradingBotV2:
         if not candles:
             logger.warning("No candles available")
             return
+
+        latest_candle_time = candles[-1][0]
+        if self.last_processed_candle_time == latest_candle_time:
+            logger.info(
+                f"[Cycle {self.cycle_count}] Waiting for new {Config.KLINE_INTERVAL}m candle close"
+            )
+            return
+        self.last_processed_candle_time = latest_candle_time
         
         current_price = self.get_current_price()
         if not current_price:
@@ -240,7 +275,7 @@ class TradingBotV2:
             f"EMA({Config.EMA_LONG})={analysis['long_ema']:.2f} | "
             f"Price={current_price:.2f}{rsi_str}"
         )
-        if reason and signal == 'HOLD':
+        if reason:
             logger.info(f"  Reason: {reason}")
         
         if atr:
@@ -288,7 +323,7 @@ class TradingBotV2:
             logger.info("  [SPOT MODE] SELL signal skipped — spot doesn't support short selling")
             return
 
-        logger.info(f"Signal: {signal}")
+        logger.info(f"Signal: {signal} | {self._get_equity_summary()}")
         
         if atr:
             sl_distance = atr
@@ -325,7 +360,7 @@ class TradingBotV2:
             f"  Entry={current_price:.2f} | SL={stop_loss:.2f} | TP={take_profit:.2f}\n"
             f"  Qty={position.quantity:.6f} | Notional={notional:.2f} USDT | "
             f"Risk=-{risk_usd:.2f} USDT | Target=+{target_usd:.2f} USDT\n"
-            f"  Balance before: {self.running_balance:.2f} USDT"
+            f"  {self._get_equity_summary()}"
         )
         
         try:
@@ -338,7 +373,10 @@ class TradingBotV2:
                 take_profit=take_profit,
             )
             
-            logger.info(f"  [OK] Order placed")
+            logger.info(
+                f"  [OK] Order placed | Side={signal} | Entry={current_price:.2f} | "
+                f"{self._get_equity_summary()}"
+            )
             
             # Phase 1: Track open position for re-entry logic
             self.current_position = signal.capitalize()
@@ -416,18 +454,19 @@ class TradingBotMultiCoin(TradingBotV2):
         Config.validate()
         self.mode = mode or Config.TRADING_MODE
         self.symbols = Config.get_trading_symbols()
+        self.strategies: Dict[str, EMAStrategy] = {}
+        self.last_prices: Dict[str, float] = {}
+        self.last_signals: Dict[str, str] = {}
+        self.last_processed_candle_times: Dict[str, str] = {}
         
         if len(self.symbols) < 2:
             raise ValueError(f"Need 2+ symbols for multi-coin. Got {len(self.symbols)}")
         
         self._init_trading_mode()
+        self._init_trading_capital()
         self._init_strategies()
         self._init_risk_management()
         self._init_analytics()
-        
-        self.strategies: Dict[str, EMAStrategy] = {}
-        self.last_prices: Dict[str, float] = {}
-        self.last_signals: Dict[str, str] = {}
         
         # Phase 1: Re-entry Logic - Track positions per symbol
         self.current_positions: Dict[str, str] = {}  # symbol -> 'Buy'/'Sell' or None
@@ -435,7 +474,6 @@ class TradingBotMultiCoin(TradingBotV2):
         self.position_quantities: Dict[str, float] = {}  # for P&L calc
         
         # P&L tracking
-        self.running_balance = Config.ACCOUNT_BALANCE
         self.total_realized_pnl = 0.0
         
         self.is_running = False
@@ -450,7 +488,8 @@ class TradingBotMultiCoin(TradingBotV2):
         logger.info("="*70)
         logger.info(f"Mode:          {self.mode.upper()}")
         logger.info(f"Coins:         {', '.join(self.symbols)} ({len(self.symbols)} total)")
-        logger.info(f"Account:       {Config.ACCOUNT_BALANCE} USDT")
+        logger.info(f"Wallet:        {self.wallet_balance:.2f} USDT")
+        logger.info(f"Trade Capital: {self.initial_trading_balance:.2f} USDT (50%)")
         logger.info(f"Risk/Trade:    {Config.RISK_PERCENT}%")
         logger.info(f"Max Trades:    {Config.MAX_DAILY_TRADES} (total)")
         logger.info("="*70)
@@ -493,6 +532,14 @@ class TradingBotMultiCoin(TradingBotV2):
             )
             if not candles:
                 return
+
+            latest_candle_time = candles[-1][0]
+            if self.last_processed_candle_times.get(symbol) == latest_candle_time:
+                logger.info(
+                    f"[{symbol}] Waiting for new {Config.KLINE_INTERVAL}m candle close"
+                )
+                return
+            self.last_processed_candle_times[symbol] = latest_candle_time
             
             ticker = self.client.get_ticker(symbol)
             current_price = float(ticker.get("lastPrice", 0)) if ticker else None
@@ -513,6 +560,9 @@ class TradingBotMultiCoin(TradingBotV2):
                 f"EMA({Config.EMA_SHORT})={analysis['short_ema']:.2f} | "
                 f"Price={current_price:.4f}"
             )
+            reason = analysis.get('reason', '')
+            if reason:
+                logger.info(f"  [{symbol}] Reason: {reason}")
             
             # Phase 1: Check if should close current position
             if symbol in self.current_positions:
@@ -529,12 +579,13 @@ class TradingBotMultiCoin(TradingBotV2):
                         pnl = (entry_p - exit_price) * qty
                     self.running_balance += pnl
                     self.total_realized_pnl += pnl
+                    self.position_sizer.update_balance(self.running_balance)
                     pnl_sign = '+' if pnl >= 0 else ''
                     logger.info(
                         f"[{symbol}] EXIT: {exit_result['reason']} | "
                         f"Entry={entry_p:.2f} Exit={exit_price:.2f} | "
                         f"P&L={pnl_sign}{pnl:.2f} USDT | "
-                        f"Balance={self.running_balance:.2f} USDT"
+                        f"{self._get_equity_summary()} | TotalRealized={self.total_realized_pnl:+.2f} USDT"
                     )
                     del self.current_positions[symbol]
                     if symbol in self.position_entry_prices:
@@ -588,7 +639,7 @@ class TradingBotMultiCoin(TradingBotV2):
                     entry_price=current_price, atr=atr
                 )
             else:
-                position_size = Config.ACCOUNT_BALANCE * Config.RISK_PERCENT / 100 / current_price
+                position_size = self.running_balance * Config.RISK_PERCENT / 100 / current_price
             
             qty_val = position_size.quantity if hasattr(position_size, 'quantity') else position_size
             notional = qty_val * current_price
@@ -601,7 +652,7 @@ class TradingBotMultiCoin(TradingBotV2):
                 f"[OK] [{symbol}] {signal} | "
                 f"Qty={qty_val:.6f} | Notional={notional:.2f} USDT | "
                 f"Risk=-{risk_usd:.2f} | Target=+{target_usd:.2f} | "
-                f"Balance={self.running_balance:.2f} USDT"
+                f"{self._get_equity_summary()}"
             )
             
             # Phase 1: Track open position for re-entry logic
